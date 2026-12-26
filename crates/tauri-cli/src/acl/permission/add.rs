@@ -81,18 +81,28 @@ impl TomlOrJson {
   fn has_permission(&self, identifier: &str) -> bool {
     (|| {
       Some(match self {
-        TomlOrJson::Toml(t) => t
-          .get("permissions")?
-          .as_array()?
-          .iter()
-          .any(|value| value.as_str() == Some(identifier)),
+        TomlOrJson::Toml(t) => t.get("permissions")?.as_array()?.iter().any(|value| {
+          value.as_str() == Some(identifier)
+            || value
+              .as_inline_table()
+              .and_then(|table| table.get("identifier"))
+              .and_then(|value| value.as_str())
+              == Some(identifier)
+        }),
 
         TomlOrJson::Json(j) => j
           .as_object()?
           .get("permissions")?
           .as_array()?
           .iter()
-          .any(|value| value.as_str() == Some(identifier)),
+          .any(|value| {
+            value.as_str() == Some(identifier)
+              || value
+                .as_object()
+                .and_then(|object| object.get("identifier"))
+                .and_then(|value| value.as_str())
+                == Some(identifier)
+          }),
       })
     })()
     .unwrap_or_default()
@@ -341,7 +351,38 @@ pub fn command(options: Options) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-  use super::new_capability_name;
+  use super::{TomlOrJson, new_capability_name};
+
+  #[test]
+  fn has_permission_matches_string_and_extended_entries() {
+    let json = TomlOrJson::Json(serde_json::json!({
+      "identifier": "default",
+      "permissions": [
+        "core:default",
+        {
+          "identifier": "fs:allow-read",
+          "allow": [{ "path": "$HOME/**" }]
+        }
+      ]
+    }));
+    assert!(json.has_permission("core:default"));
+    assert!(json.has_permission("fs:allow-read"));
+    assert!(!json.has_permission("fs:allow-write"));
+
+    let toml_doc: toml_edit::DocumentMut = r#"
+identifier = "default"
+permissions = [
+  "core:default",
+  { identifier = "fs:allow-read", allow = [{ path = "$HOME/**" }] }
+]
+"#
+    .parse()
+    .unwrap();
+    let toml = TomlOrJson::Toml(toml_doc);
+    assert!(toml.has_permission("core:default"));
+    assert!(toml.has_permission("fs:allow-read"));
+    assert!(!toml.has_permission("fs:allow-write"));
+  }
 
   #[test]
   fn new_capability_never_overwrites_an_existing_file() {
